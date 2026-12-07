@@ -1,0 +1,118 @@
+diff --git a/lib/extension/publish.ts b/lib/extension/publish.ts
+index 733c6178..48a0d613 100644
+--- a/lib/extension/publish.ts
++++ b/lib/extension/publish.ts
+@@ -25,13 +25,27 @@ interface ParsedTopic {
+     type: "get" | "set";
+ }
+
++interface PendingSet {
++    replaceKey?: string;
++    run: () => Promise<void>;
++}
++
+ export default class Publish extends Extension {
++    private readonly pendingSets = new Map<string, PendingSet[]>();
++
+     // biome-ignore lint/suspicious/useAwait: API
+     override async start(): Promise<void> {
+         loadTopicGetSetRegex();
+         this.eventBus.onMQTTMessage(this, this.onMQTTMessage);
+     }
+
++    override async stop(): Promise<void> {
++        for (const pending of this.pendingSets.values()) {
++            pending.length = 0;
++        }
++        await super.stop();
++    }
++
+     parseTopic(topic: string): ParsedTopic | undefined {
+         // The function supports the following topic formats (below are for 'set'. 'get' will look the same):
+         // - <base_topic>/device_name/set (auto-matches endpoint and attribute is defined in the payload)
+@@ -129,6 +143,85 @@ export default class Publish extends Extension {
+             return;
+         }
+
++        if (parsedTopic.type === "set" && re instanceof Device && utils.isZHEndpoint(target)) {
++            const control = this.replaceableLightControl(re, target, message);
++            if (control || this.pendingSets.has(re.ID)) {
++                await this.enqueueSet(re.ID, {
++                    replaceKey: control ? `${target.ID}:${control}` : undefined,
++                    run: () => this.publishMessage(re, parsedTopic, definition, target, message),
++                });
++                return;
++            }
++        }
++        await this.publishMessage(re, parsedTopic, definition, target, message);
++    }
++
++    private replaceableLightControl(device: Device, target: zh.Endpoint, message: KeyValue): string | undefined {
++        // Coalesce one absolute setting at a time. Keep writes with transitions,
++        // effects, or combined settings in the order in which they arrived.
++        if (message.state !== "ON" || Object.keys(message).length !== 2) {
++            return;
++        }
++
++        let control: string;
++        if (Number.isFinite(message.brightness)) {
++            control = "brightness";
++        } else if (Number.isFinite(message.color_temp)) {
++            control = "color_temp";
++        } else if (Number.isFinite(message.color?.x) && Number.isFinite(message.color?.y)) {
++            control = "color_xy";
++        } else if (Number.isFinite(message.color?.h) && Number.isFinite(message.color?.s)) {
++            control = "color_hs";
++        } else {
++            return;
++        }
++
++        const supported = device.exposes().some(
++            (expose) => expose.type === "light" && device.endpoint(expose.endpoint)?.ID === target.ID
++                && (expose as zhc.Light).features.some((feature) => feature.name === control),
++        );
++        if (supported) {
++            return control;
++        }
++    }
++
++    private async enqueueSet(deviceID: string, command: PendingSet): Promise<void> {
++        const pending = this.pendingSets.get(deviceID);
++        if (pending) {
++            // Preserve ordering across other operations, including turning the light off.
++            const last = pending.at(-1);
++            if (command.replaceKey !== undefined && last?.replaceKey === command.replaceKey) {
++                pending[pending.length - 1] = command;
++            } else {
++                pending.push(command);
++            }
++            return;
++        }
++
++        const waiting: PendingSet[] = [];
++        this.pendingSets.set(deviceID, waiting);
++        try {
++            let next: PendingSet | undefined = command;
++            while (next) {
++                try {
++                    await next.run();
++                } catch (error) {
++                    logger.error(`Failed to publish queued command to '${deviceID}': ${error}`);
++                }
++                next = waiting.shift();
++            }
++        } finally {
++            this.pendingSets.delete(deviceID);
++        }
++    }
++
++    private async publishMessage(
++        re: Device | Group,
++        parsedTopic: ParsedTopic,
++        definition: zhc.Definition | zhc.Definition[],
++        target: zh.Endpoint | zh.Group,
++        message: KeyValue,
++    ): Promise<void> {
+         const device = re instanceof Device ? re.zh : undefined;
+         const entitySettings = re.options;
+         const entityState = this.state.get(re);

@@ -3,6 +3,13 @@
 {
   services.home-assistant.package = pkgs.home-assistant.override {
     packageOverrides = _: prev: {
+      home-assistant-frontend = prev.home-assistant-frontend.overridePythonAttrs (old: {
+        nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.brotli ];
+        postInstall = (old.postInstall or "") + ''
+          python ${./patch-light-drag-updates.py} "$out/${prev.python.sitePackages}/hass_frontend"
+        '';
+      });
+
       python-kasa = prev.python-kasa.overridePythonAttrs (old: {
         # EP10 plugs can time out on batched refresh commands even when each
         # command succeeds separately. Split their status refreshes into

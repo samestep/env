@@ -5,7 +5,7 @@
     ./kokoro.nix
     ./ollama.nix
     ./qwen-asr.nix
-    ./tplink.nix
+    ./package.nix
     ./zigbee.nix
   ];
 

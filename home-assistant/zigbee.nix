@@ -16,6 +16,9 @@
 
   services.zigbee2mqtt = {
     enable = true;
+    package = pkgs.zigbee2mqtt.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ [ ./zigbee2mqtt-coalesce-light-updates.patch ];
+    });
     settings = {
       mqtt.server = "mqtt://127.0.0.1:1883";
       homeassistant.enabled = true;
