@@ -1,7 +1,6 @@
-{ pkgs, nixpkgsUnstable, ... }:
+{ pkgs, ... }:
 let
-  # Native Qwen3-ASR needs Transformers >= 5.13.
-  speechPkgs = import nixpkgsUnstable {
+  speechPkgs = import pkgs.path {
     inherit (pkgs.stdenv.hostPlatform) system;
     config.allowUnfree = true;
     # This host's RTX 5880 Ada; avoid compiling NCCL for every CUDA GPU.
