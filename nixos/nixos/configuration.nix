@@ -179,23 +179,6 @@
   # https://github.com/NixOS/nixpkgs/issues/148306
   systemd.services.nscd.unitConfig.StartLimitIntervalSec = 0;
 
-  # Build virt-install with Ubuntu 26.04 support.
-  nixpkgs.overlays = [
-    (final: prev: {
-      osinfo-db = prev.osinfo-db.overrideAttrs (old: {
-        src = final.fetchFromGitLab {
-          owner = "libosinfo";
-          repo = "osinfo-db";
-          rev = "6f01a968803a30c7e5da631b0205c5982b20b842";
-          hash = "sha256-bG2fOBepSJebxrz07+FKwhmbu98IXesuLMaE6Np5f4M=";
-        };
-        installPhase = ''
-          osinfo-db-import --dir "$out/share/osinfo" "osinfo-db-19800101.tar.xz"
-        '';
-      });
-    })
-  ];
-
   # https://wiki.nixos.org/wiki/Docker#System_setup
   virtualisation.docker.enable = true;
 
@@ -221,21 +204,9 @@
     "${lib.getExe config.services.hardware.openrgb.package} --save-profile last";
 
   # https://github.com/NixOS/nixpkgs/commit/41e401ae9fd81cf0e65c9b7a639c44050c3f9f99
-  hardware.logitech.wireless = {
+  programs.solaar = {
     enable = true;
-    enableGraphical = true;
-  };
-  systemd.user.services.solaar = {
-    description = "Solaar, the open source driver for Logitech devices";
-    wantedBy = [ "graphical-session.target" ];
-    partOf = [ "graphical-session.target" ];
-    after = [ "dbus.service" ];
-    serviceConfig = {
-      Type = "simple";
-      ExecStart = "${pkgs.solaar}/bin/solaar --window hide --battery-icons regular";
-      Restart = "on-failure";
-      RestartSec = 5;
-    };
+    userService.enable = true;
   };
 
   # Use Ghostty instead of muscle memory.

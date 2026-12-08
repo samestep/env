@@ -103,9 +103,7 @@ Download an OS ISO like [Ubuntu 26.04](https://releases.ubuntu.com/26.04/) and r
 virt-install --connect qemu:///system --name sandbox-amd64 --vcpus 32 --memory 65536 --disk size=1000 --network network=default --cdrom ubuntu-26.04-live-server-amd64.iso
 ```
 
-As a heads up, at time of writing, the only reason Ubuntu 26.04 works for me here is because I'm using an [unreleased osinfo-db patch](https://gitlab.com/libosinfo/osinfo-db/-/commit/6f01a968803a30c7e5da631b0205c5982b20b842) that adds support for it. You may need to use an image of an older OS instead.
-
-That aside, here's what all the flags mean:
+Here's what all the flags mean:
 
 - the `--connect` setting makes the `default` network visible
 - the explicit `--name` is used by the `libvirt_guest` NSS module for SSH

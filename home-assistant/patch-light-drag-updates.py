@@ -13,8 +13,11 @@ DRAG_UPDATE = re.compile(
     rb"(?P<throttled>this\._throttleUpdateColor(?P<temp>Temp)?\(\))"
 )
 ZIGBEE_LIGHT = (
-    rb"this.hass?.devices?.[this.hass?.entities?.[this.stateObj?.entity_id]?.device_id]"
-    rb'?.identifiers?.some(([domain,id])=>domain==="mqtt"&&/^zigbee2mqtt_0x[\da-f]{16}$/i.test(id))'
+    # HA 2026.11 moved these controls to context-based service calls. The
+    # root app still holds the device and entity registries.
+    rb"((hass)=>hass?.devices?.[hass.entities?.[this.stateObj?.entity_id]?.device_id]"
+    rb'?.identifiers?.some(([domain,id])=>domain==="mqtt"&&/^zigbee2mqtt_0x[\da-f]{16}$/i.test(id)))'
+    rb'(this.hass??this.ownerDocument?.querySelector("home-assistant")?.hass)'
 )
 BRIGHTNESS_TAG = b'"ha-state-control-light-brightness")'
 BRIGHTNESS_RENDER_ARGS = re.compile(
@@ -76,6 +79,12 @@ def patch_brightness(contents: bytes) -> bytes:
             control,
             b'@value-changed="${this._valueChanged}"',
             b'@slider-moved="${this._brightnessSliderMoved}" @value-changed="${this._valueChanged}"',
+        )
+    elif b'@value-changed=${this._valueChanged}' in control:
+        control = replace_once(
+            control,
+            b'@value-changed=${this._valueChanged}',
+            b'@slider-moved=${this._brightnessSliderMoved} @value-changed=${this._valueChanged}',
         )
     else:
         # The legacy tagged template passes event handlers as separate arguments.

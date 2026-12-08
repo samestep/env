@@ -1,6 +1,6 @@
 { pkgs, nixpkgsUnstable, ... }:
 let
-  # Native Qwen3-ASR needs Transformers >= 5.13; stable currently has 5.5.
+  # Native Qwen3-ASR needs Transformers >= 5.13.
   speechPkgs = import nixpkgsUnstable {
     inherit (pkgs.stdenv.hostPlatform) system;
     config.allowUnfree = true;
