@@ -31,6 +31,8 @@
     }:
     {
       packages = {
+        x86_64-linux.voice-pe =
+          (import ./home-assistant/voice-pe { pkgs = nixpkgs-stable.legacyPackages.x86_64-linux; }).runner;
         x86_64-linux.home-manager = home-manager.packages.x86_64-linux.default;
         aarch64-linux.home-manager = home-manager.packages.aarch64-linux.default;
         aarch64-darwin.home-manager = home-manager.packages.aarch64-darwin.default;
