@@ -78,7 +78,7 @@
            then:
              - microphone.unmute:
      on_turn_on:
-+      - lambda: voice_archive::reset();
++      - lambda: voice_archive::finish(); voice_archive::reset();
        - script.execute: control_leds
      on_turn_off:
        - script.execute: control_leds
@@ -135,11 +135,3 @@
      - lambda: id(voice_kit_component).set_mic_filter_hold(false);
      - voice_assistant.stop:
      - lambda: id(voice_assistant_phase) = ${voice_assist_not_ready_phase_id};
-@@ -1987,6 +2008,7 @@
-     - wait_until:
-         not:
-           voice_assistant.is_running:
-+    - lambda: voice_archive::send({{"kind", "idle"}, {"ms", std::to_string(millis())}});
-     # Stop ducking audio.
-     - mixer_speaker.apply_ducking:
-         id: media_mixing_input

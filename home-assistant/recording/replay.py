@@ -30,19 +30,28 @@ def read(directory):
 def check(directory, records):
     sizes = Counter()
     issues = []
+    continuous = False
     for row in records:
         data = row["data"]
         if row["kind"] == "detect":
             sizes[data["file"]] = int(data["bytes"])
+            if data["action"] == "start" and data.get("continuous") == "1":
+                continuous = True
+        elif row["kind"] == "idle" and "mic_bytes" in data:
+            sizes["microphone.pcm"] = data["mic_bytes"]
+        elif row["kind"] == "mic-gap":
+            issues.append(f"Microphone gap from byte {data['from']} to {data['to']}")
         elif row["kind"] == "chunk":
             sizes[data["file"]] += data["bytes"]
         elif row["kind"] == "response":
             sizes[data["file"]] += 0
         elif row["kind"] == "incomplete":
             issues.append(f"Incomplete clip {data}")
+    if continuous and "microphone.pcm" not in sizes:
+        issues.append("Device did not report the final microphone length")
     for name, size in sizes.items():
         if not re.fullmatch(
-            r"wake-[0-9a-f]+\.pcm|[0-9]+-(?:input\.pcm|stt\.pcm|reply-[0-9]+\.[a-zA-Z0-9]+)",
+            r"microphone\.pcm|wake-[0-9a-f]+\.pcm|[0-9]+-(?:input\.pcm|stt\.pcm|reply-[0-9]+\.[a-zA-Z0-9]+)",
             name,
         ):
             raise ValueError("Invalid audio filename")
@@ -82,6 +91,8 @@ def timeline(records):
 def render(directory, records, target):
     # Keep the microphone and the speaker separate even during interruptions.
     spans = []
+    microphone = directory / "microphone.pcm"
+    continuous = microphone.is_file() and not microphone.is_symlink()
     inputs = set()
     playing = {}
     stops = []
@@ -96,9 +107,12 @@ def render(directory, records, target):
         elif kind == "detect":
             if data["action"] != "start":
                 stops.append(at)
+                if continuous:
+                    continue
             spans.append((at - int(data["bytes"]) / (RATE * 2), 0, data["file"], turn))
         elif (
             kind == "chunk"
+            and not continuous
             and data["file"].endswith("-input.pcm")
             and turn not in inputs
         ):
@@ -106,6 +120,8 @@ def render(directory, records, target):
             spans.append((at - data["bytes"] / (RATE * 2), 0, data["file"], turn))
         elif kind == "response":
             spans.append((at, 1, data["file"], turn))
+    if continuous:
+        spans.append((0, 0, microphone.name, 0))
     if not spans:
         raise ValueError("No audio")
     start = min(0, min(s[0] for s in spans))

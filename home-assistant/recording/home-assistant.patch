@@ -18,10 +18,13 @@
          domain, service_name = service.service.split(".", 1)
          service_data = service.data
 
-@@ -574,6 +579,9 @@
+@@ -574,6 +579,12 @@
          self, entity_id: str, attribute: str | None = None
      ) -> None:
          """Subscribe and forward states for requested entities."""
++        if entity_id == "sensor.voice_archive_protocol_v2" and voice_archive.ROOT:
++            self.cli.send_home_assistant_state(entity_id, attribute, "voice-archive-v2")
++            return
 +        if entity_id == "sensor.voice_archive_protocol" and voice_archive.ROOT:
 +            self.cli.send_home_assistant_state(entity_id, attribute, "voice-archive-v1")
 +            return

@@ -42,8 +42,18 @@ def frame(device, kind, **data):
     )
 
 
-def trigger(device, action="start", serial="1", pcm=b"\x01\x00" * 1600, ms=1000):
-    frame(device, "detect", action=action, id=serial, bytes=str(len(pcm)), ms=str(ms))
+def trigger(
+    device, action="start", serial="1", pcm=b"\x01\x00" * 1600, ms=1000, **extra
+):
+    frame(
+        device,
+        "detect",
+        action=action,
+        id=serial,
+        bytes=str(len(pcm)),
+        ms=str(ms),
+        **extra,
+    )
     for i in range(0, len(pcm), 1536):
         frame(
             device,
@@ -51,6 +61,17 @@ def trigger(device, action="start", serial="1", pcm=b"\x01\x00" * 1600, ms=1000)
             id=serial,
             offset=str(i),
             pcm=base64.b64encode(pcm[i : i + 1536]).decode(),
+        )
+
+
+def microphone(serial, offset, data):
+    for i in range(0, len(data), 1536):
+        frame(
+            "a",
+            "mic",
+            id=serial,
+            offset=str(offset + i),
+            pcm=base64.b64encode(data[i : i + 1536]).decode(),
         )
 
 
@@ -62,6 +83,7 @@ class ArchiveTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(archive, "ROOT", str(self.root)))
         self.enterContext(patch.object(archive, "_sessions", {}))
         self.enterContext(patch.object(archive, "_clips", {}))
+        self.enterContext(patch.object(archive, "_streams", {}))
         self.addCleanup(archive._queue.join)
 
     async def run_turn(self, device, pcm, follow_up=False, word="Hey Jarvis"):
@@ -175,6 +197,57 @@ class ArchiveTest(unittest.IsolatedAsyncioTestCase):
         manager.cli.send_home_assistant_state.assert_called_once_with(
             "sensor.voice_archive_protocol", None, "voice-archive-v1"
         )
+        ESPHomeManager.async_on_state_subscription(
+            manager, "sensor.voice_archive_protocol_v2"
+        )
+        manager.cli.send_home_assistant_state.assert_called_with(
+            "sensor.voice_archive_protocol_v2", None, "voice-archive-v2"
+        )
+
+    async def test_continuous_interaction(self):
+        wake = b"ww" * 24000
+        trigger("a", pcm=wake, continuous="1")
+        first = archive._sessions["a"].path
+        await self.run_turn("a", b"aa", True)
+        frame("a", "play", ms="1100")
+        # An unsuccessful interruption far outside the next wake clip.
+        mic = bytes(6400) + b"mm" * 1600 + bytes(86400)
+        microphone("1", 0, mic[:-2])
+        await self.run_turn("a", b"bb")
+        trigger("a", "interrupt", "2", ms=3900)
+        frame("a", "idle", id="1", ms="4000", mic_bytes=str(len(mic)))
+        trigger("a", serial="3", continuous="1")
+        second = archive._sessions["a"].path
+        microphone("1", len(mic) - 2, mic[-2:])
+        microphone("1", len(mic), b"xx")  # after idle
+        microphone("3", 0, b"cc")
+        frame("a", "idle", id="3", ms="1001", mic_bytes="2")
+        archive._queue.join()
+        self.assertEqual((first / "microphone.pcm").read_bytes(), mic)
+        self.assertEqual((second / "microphone.pcm").read_bytes(), b"cc")
+        self.assertEqual((first / "02-input.pcm").read_bytes(), b"bb")
+        self.assertFalse(archive._streams)
+        rows = replay.read(first)
+        self.assertEqual(replay.check(first, rows), [])
+        rendered = io.BytesIO()
+        replay.render(first, rows, rendered)
+        with wave.open(io.BytesIO(rendered.getvalue())) as f:
+            left = memoryview(f.readframes(f.getnframes())).cast("h")[::2]
+            self.assertEqual(left.tobytes(), wake + mic)
+
+    def test_microphone_loss(self):
+        trigger("a", continuous="1")
+        directory = archive._sessions["a"].path
+        microphone("1", 0, b"aa")
+        microphone("1", 6, b"bb")
+        frame("a", "idle", id="1", ms="1100", mic_bytes="10")
+        archive._queue.join()
+        self.assertEqual(
+            (directory / "microphone.pcm").read_bytes(), b"aa" + bytes(4) + b"bb"
+        )
+        issues = replay.check(directory, replay.read(directory))
+        self.assertIn("Microphone gap from byte 2 to 6", issues)
+        self.assertTrue(any("truncated microphone.pcm" in issue for issue in issues))
 
     def test_ollama_replay_never_executes_tools(self):
         request = {"model": "example", "stream": True, "messages": []}

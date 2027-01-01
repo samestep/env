@@ -23,14 +23,18 @@ _queue = Queue(maxsize=4096)
 _writer = None
 _sessions = {}
 _clips = OrderedDict()
+_streams = OrderedDict()
 
 
 def _write():
     while (item := _queue.get()) is not None:
-        directory, filename, data = item
+        directory, filename, data, gap = item
         try:
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
             with (directory / filename).open("ab") as f:
+                if gap:
+                    # Preserve timing after a dropped frame. Sparse holes read as silence.
+                    f.truncate(f.tell() + gap)
                 f.write(data)
         except OSError:
             _LOG.exception("Could not write voice recording")
@@ -43,14 +47,14 @@ def _shutdown():
     _writer.join()
 
 
-def _append(directory, filename, data):
+def _append(directory, filename, data, gap=0):
     global _writer
     if _writer is None:
         _writer = Thread(target=_write, name="voice-archive", daemon=True)
         _writer.start()
         atexit.register(_shutdown)
     try:
-        _queue.put_nowait((directory, filename, data))
+        _queue.put_nowait((directory, filename, data, gap))
     except Full:
         _LOG.error("Voice archive queue full, dropped %s", filename)
 
@@ -76,6 +80,8 @@ class Session:
         self.follow_up = False
         self.last = self.started
         self.conversation = None
+        self.mic_offset = 0
+        self.mic_end = None
         self.log(
             "session",
             {
@@ -125,7 +131,15 @@ def receive(device, fields):
         session = _sessions.get(device)
         if kind in ("idle", "play"):
             if session:
-                session.log(kind, {"ms": int(fields["ms"])}, session.turn)
+                data = {"ms": int(fields["ms"])}
+                if kind == "idle" and "mic_bytes" in fields:
+                    key = device, int(fields["id"])
+                    if _streams.get(key) is not session:
+                        return
+                    data["mic_bytes"] = session.mic_end = int(fields["mic_bytes"])
+                    if session.mic_offset >= session.mic_end:
+                        del _streams[key]
+                session.log(kind, data, session.turn)
                 if kind == "idle":
                     del _sessions[device]
             return
@@ -142,6 +156,10 @@ def receive(device, fields):
                 session = Session(device)
                 if action == "start":
                     _sessions[device] = session
+                    if fields.get("continuous") == "1":
+                        _streams[key] = session
+                        if len(_streams) > 32:
+                            _streams.popitem(last=False)
             # Only locally generated names are used for filesystem access.
             filename = f"wake-{uuid4().hex[:10]}.pcm"
             session.log("detect", {**fields, "file": filename}, session.turn)
@@ -150,6 +168,29 @@ def receive(device, fields):
                 if len(_clips) > 32:
                     _, (old, name, _, _) = _clips.popitem(last=False)
                     old.log("incomplete", name)
+            return
+
+        if kind == "mic" and key in _streams:
+            # The last packets may arrive after idle or even the next detection.
+            session = _streams[key]
+            offset = int(fields["offset"])
+            chunk = base64.b64decode(fields["pcm"], validate=True)
+            end = offset + len(chunk)
+            if (
+                not 0 < len(chunk) <= 1536
+                or offset % 2
+                or end % 2
+                or offset < session.mic_offset
+                or offset - session.mic_offset > 3600 * 32000
+                or (session.mic_end is not None and end > session.mic_end)
+            ):
+                raise ValueError("Invalid microphone frame")
+            if offset != session.mic_offset:
+                session.log("mic-gap", {"from": session.mic_offset, "to": offset})
+            _append(session.path, "microphone.pcm", chunk, offset - session.mic_offset)
+            session.mic_offset = end
+            if end == session.mic_end:
+                del _streams[key]
             return
 
         if kind == "audio" and key in _clips:
