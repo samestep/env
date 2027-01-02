@@ -29,11 +29,17 @@
       rust-overlay,
       moss,
     }:
+    let
+      voice = import ./home-assistant/voice-pe { pkgs = nixpkgs-stable.legacyPackages.x86_64-linux; };
+    in
     {
+      apps.x86_64-linux = voice.apps;
+      checks.x86_64-linux.voice-pe = voice.check;
       packages = {
-        x86_64-linux.voice-pe =
-          (import ./home-assistant/voice-pe { pkgs = nixpkgs-stable.legacyPackages.x86_64-linux; }).runner;
-        x86_64-linux.home-manager = home-manager.packages.x86_64-linux.default;
+        x86_64-linux = {
+          inherit (voice) voice-pe voice-pe-16mb voice-pe-8mb;
+          home-manager = home-manager.packages.x86_64-linux.default;
+        };
         aarch64-linux.home-manager = home-manager.packages.aarch64-linux.default;
         aarch64-darwin.home-manager = home-manager.packages.aarch64-darwin.default;
       };

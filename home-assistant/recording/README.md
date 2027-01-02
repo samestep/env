@@ -22,19 +22,26 @@ a recording.
    The [8 MB variant](https://github.com/esphome/home-assistant-voice-pe/blob/26.12.3/home-assistant-voice.8mb.yaml)
    uses the stock name prefix `ha-voice-8mb`. The [16 MB variant](https://github.com/esphome/home-assistant-voice-pe/blob/26.12.3/home-assistant-voice.yaml#L36-L63)
    uses `home-assistant-voice`. Verify flash size before installing if renamed.
-3. From this repo on an x86-64 Linux machine with Docker and LAN access, build
-   for the matching size. Here is the 16 MB example. Supply the actual device IP
-   when ready to update. Only the second command uploads firmware.
+3. From this repo on x86-64 Linux, build for the matching size. This example
+   uses the 16 MB device. Substitute `voice-pe-8mb` for the 8 MB device.
 
    ```sh
-   nix run .#voice-pe -- 16mb
-   nix run .#voice-pe -- 16mb --flash "$VOICE_PE_IP" --prompt-ota-key
+   nix build .#voice-pe-16mb
    ```
 
-   Use `8mb` for an 8 MB device. The [ESPHome prompt](https://github.com/esphome/esphome/blob/2026.12.3/esphome/__main__.py#L2463-L2469)
-   reads the device's current OTA encryption key without adding it to the
-   repository or firmware. If the installed firmware does not require a key,
-   omit `--prompt-ota-key`. The build prints the OTA file path.
+   Nix puts `firmware.ota.bin` and `firmware.factory.bin` in `result/`. The
+   factory image is for serial installation. To upload the OTA image, set
+   `VOICE_PE_IP` to the device's address and run this on the LAN from the same
+   checkout. The app prints the OTA path and only uploads with `--flash`.
+
+   ```sh
+   nix run .#voice-pe-16mb -- --flash "$VOICE_PE_IP" --prompt-ota-key
+   ```
+
+   The [ESPHome uploader](https://github.com/esphome/esphome/blob/2026.12.3/esphome/__main__.py#L1862-L1932)
+   reads the device's current OTA encryption key at upload time. Omit
+   `--prompt-ota-key` if the installed firmware does not require a key.
+   The old `nix run .#voice-pe -- 16mb` syntax still works but pulls in both sizes.
 4. Try a normal command, a follow-up and an interruption. Say a test phrase
    during a long reply, wait a few seconds, then interrupt with the wake word.
    Check for a `detect` event with `action` equal to `start` and `continuous` set
@@ -42,11 +49,15 @@ a recording.
    `mic_bytes`. Allow a few seconds for the last packets to upload. Listen for
    the test phrase in the left channel of the WAV.
 
-[Nix](../voice-pe/default.nix) pins and patches the Voice PE source, models and
-sounds. The command compiles in a digest-pinned ESPHome container. It needs
-network access for toolchain and component downloads and caches them under
-`$XDG_CACHE_HOME/voice-pe` or `~/.cache/voice-pe`. This is not a hermetic or
-bit-reproducible firmware build. Ordinary server changes only need a switch.
+[Nix](../voice-pe/default.nix) pins the source, models, sounds, XMOS firmware,
+[toolchain](../voice-pe/toolchain.nix) and [components](../voice-pe/components.nix).
+The first build needs network access to fetch missing inputs. Compilation runs
+in the Nix sandbox without Docker or access to ESPHome's user cache. The
+[ESPHome patch](../voice-pe/esphome.patch) fixes the embedded build time to
+the upstream Voice PE release commit time, so the date stays the same across
+local edits. Use the file hash to compare builds.
+
+Ordinary server changes only need a switch.
 A stock firmware update replaces the custom recording code. A NixOS rollback
 does not reflash the device. The firmware requires a handshake from the patched
 receiver before transmitting archive frames. The [stock firmware installer](https://esphome.github.io/home-assistant-voice-pe/)
@@ -133,3 +144,12 @@ nix build --no-link .#nixosConfigurations.nixos.config.system.build.voice-archiv
 The tests use the patched Home Assistant package, simulated ESPHome messages,
 and synthetic audio. They require no satellite, live home, GPU or downloaded
 model weights.
+
+On x86-64 Linux, check the images selected by both upload commands, then
+force clean offline rebuilds and ask Nix to compare them with the stored
+outputs. Neither command contacts a satellite.
+
+```sh
+nix build --no-link .#checks.x86_64-linux.voice-pe
+nix build --no-link --offline --rebuild .#voice-pe-16mb .#voice-pe-8mb
+```
