@@ -1,7 +1,15 @@
 { pkgs, ... }:
 
+let
+  home-assistant = pkgs.home-assistant.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [ ./recording/home-assistant.patch ];
+    postPatch = (old.postPatch or "") + ''
+      cp ${./recording/voice_archive.py} homeassistant/voice_archive.py
+    '';
+  });
+in
 {
-  services.home-assistant.package = pkgs.home-assistant.override {
+  services.home-assistant.package = home-assistant.override {
     packageOverrides = _: prev: {
       home-assistant-frontend = prev.home-assistant-frontend.overridePythonAttrs (old: {
         nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.brotli ];

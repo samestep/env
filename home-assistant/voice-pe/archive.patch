@@ -1,0 +1,137 @@
+--- a/home-assistant-voice.yaml
++++ b/home-assistant-voice.yaml
+@@ -17,24 +17,30 @@
+   # Change this to true in case you ahve a hidden SSID at home.
+   hidden_ssid: "false"
+   # Substitutions for audio files
+-  jack_connected_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/jack_connected.flac
+-  jack_disconnected_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/jack_disconnected.flac
+-  mute_switch_on_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/mute_switch_on.flac
+-  mute_switch_off_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/mute_switch_off.flac
+-  timer_finished_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/timer_finished.flac
+-  wake_word_triggered_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/wake_word_triggered.flac
+-  center_button_press_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/center_button_press.flac
+-  center_button_double_press_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/center_button_double_press.flac
+-  center_button_triple_press_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/center_button_triple_press.flac
+-  center_button_long_press_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/center_button_long_press.flac
+-  factory_reset_initiated_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/factory_reset_initiated.mp3
+-  factory_reset_cancelled_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/factory_reset_cancelled.mp3
+-  factory_reset_confirmed_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/factory_reset_confirmed.mp3
+-  easter_egg_tick_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/easter_egg_tick.mp3
+-  easter_egg_tada_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/easter_egg_tada.mp3
+-  error_cloud_expired_sound_file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/error_cloud_expired.mp3
++  jack_connected_sound_file: sounds/jack_connected.flac
++  jack_disconnected_sound_file: sounds/jack_disconnected.flac
++  mute_switch_on_sound_file: sounds/mute_switch_on.flac
++  mute_switch_off_sound_file: sounds/mute_switch_off.flac
++  timer_finished_sound_file: sounds/timer_finished.flac
++  wake_word_triggered_sound_file: sounds/wake_word_triggered.flac
++  center_button_press_sound_file: sounds/center_button_press.flac
++  center_button_double_press_sound_file: sounds/center_button_double_press.flac
++  center_button_triple_press_sound_file: sounds/center_button_triple_press.flac
++  center_button_long_press_sound_file: sounds/center_button_long_press.flac
++  factory_reset_initiated_sound_file: sounds/factory_reset_initiated.mp3
++  factory_reset_cancelled_sound_file: sounds/factory_reset_cancelled.mp3
++  factory_reset_confirmed_sound_file: sounds/factory_reset_confirmed.mp3
++  easter_egg_tick_sound_file: sounds/easter_egg_tick.mp3
++  easter_egg_tada_sound_file: sounds/easter_egg_tada.mp3
++  error_cloud_expired_sound_file: sounds/error_cloud_expired.mp3
++
++interval:
++  - interval: 10ms
++    then:
++      - lambda: voice_archive::drain();
+
+ esphome:
++  includes: [archive.h]
+   name: home-assistant-voice
+   friendly_name: Home Assistant Voice
+   name_add_mac_suffix: true
+@@ -42,6 +48,17 @@
+   on_boot:
+     priority: 375
+     then:
++      - lambda: |-
++          voice_archive::setup(id(i2s_mics));
++          id(mww).add_on_wake_word_detected_callback([](const micro_wake_word::DetectionEvent &event) {
++            if (id(master_mute_switch).state || id(hardware_mute_switch).state || id(i2s_mics).get_mute_state())
++              return;
++            const char *action = id(timer_ringing).state ? "timer" :
++                id(va).is_running_or_continuous() ? "interrupt" :
++                id(external_media_player).state == media_player::MEDIA_PLAYER_STATE_ANNOUNCING ?
++                "announcement" : "start";
++            voice_archive::detect(event, action);
++          });
+       # Run the script to refresh the LED status
+       - script.execute: control_leds
+       - delay: 1s
+@@ -106,6 +123,8 @@
+     sensor: WARN  # avoids logging debug sensor updates
+
+ api:
++  homeassistant_services: true
++  homeassistant_states: true
+   id: api_id
+   on_client_connected:
+     - script.execute: control_leds
+@@ -216,6 +235,7 @@
+           then:
+             - microphone.unmute:
+     on_turn_on:
++      - lambda: voice_archive::finish(); voice_archive::reset();
+       - script.execute: control_leds
+     on_turn_off:
+       - script.execute: control_leds
+@@ -1722,6 +1742,7 @@
+     on_volume:
+       - script.execute: control_leds
+     on_announcement:
++      - lambda: voice_archive::send({{"kind", "play"}, {"ms", std::to_string(millis())}});
+       - mixer_speaker.apply_ducking:
+           id: media_mixing_input
+           decibel_reduction: 20
+@@ -1758,12 +1779,10 @@
+ # Sendspin related components are pinned to specific commits for reproducible builds
+ external_components:
+   - source:
+-      type: git
+-      url: https://github.com/esphome/home-assistant-voice-pe
+-      ref: dev
++      type: local
++      path: esphome/components
+     components:
+       - voice_kit
+-    refresh: 0s
+
+ audio_dac:
+   - platform: aic3204
+@@ -1778,16 +1797,17 @@
+     gain_factor: 4
+   stop_after_detection: false
+   models:
+-    - model: https://github.com/kahrendt/microWakeWord/releases/download/okay_nabu_20241226.3/okay_nabu.json
++    - model: models/okay_nabu.json
+       id: okay_nabu
+-    - model: hey_jarvis
++    - model: models/hey_jarvis.json
+       id: hey_jarvis
+-    - model: hey_mycroft
++    - model: models/hey_mycroft.json
+       id: hey_mycroft
+-    - model: https://github.com/kahrendt/microWakeWord/releases/download/stop/stop.json
++    - model: models/stop.json
+       id: stop
+       internal: true
+   vad:
++    model: models/vad.json
+   on_wake_word_detected:
+     # Hold the microphone filter from the wake word to the end of the command, so that it does not learn the voice of the user
+     - lambda: id(voice_kit_component).set_mic_filter_hold(true);
+@@ -1890,6 +1910,7 @@
+     - lambda: id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
+     - script.execute: control_leds
+   on_client_disconnected:
++    - lambda: voice_archive::enabled = false; voice_archive::reset();
+     - lambda: id(voice_kit_component).set_mic_filter_hold(false);
+     - voice_assistant.stop:
+     - lambda: id(voice_assistant_phase) = ${voice_assist_not_ready_phase_id};

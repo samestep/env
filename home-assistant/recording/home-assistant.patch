@@ -1,0 +1,220 @@
+--- a/homeassistant/components/esphome/manager.py
++++ b/homeassistant/components/esphome/manager.py
+@@ -1,5 +1,6 @@
+ """Manager for esphome devices."""
+
++from homeassistant import voice_archive
+ import asyncio
+ import base64
+ from functools import partial
+@@ -327,6 +328,10 @@
+     def async_on_service_call(self, service: HomeassistantServiceCall) -> None:
+         """Call service when user automation in ESPHome config is triggered."""
+         hass = self.hass
++        # Private archive frames must never reach the event bus or Recorder.
++        if service.is_event and service.service == "esphome.voice_archive":
++            voice_archive.receive(self.entry_data.main_device_entry_id, service.data)
++            return
+         domain, service_name = service.service.split(".", 1)
+         service_data = service.data
+
+@@ -574,6 +579,12 @@
+         self, entity_id: str, attribute: str | None = None
+     ) -> None:
+         """Subscribe and forward states for requested entities."""
++        if entity_id == "sensor.voice_archive_protocol_v2" and voice_archive.ROOT:
++            self.cli.send_home_assistant_state(entity_id, attribute, "voice-archive-v2")
++            return
++        if entity_id == "sensor.voice_archive_protocol" and voice_archive.ROOT:
++            self.cli.send_home_assistant_state(entity_id, attribute, "voice-archive-v1")
++            return
+         hass = self.hass
+         self.entry_data.disconnect_callbacks.add(
+             async_track_state_change_event(
+--- a/homeassistant/components/assist_pipeline/run.py
++++ b/homeassistant/components/assist_pipeline/run.py
+@@ -1,5 +1,6 @@
+ """Run controller for Assist pipelines."""
+
++from homeassistant import voice_archive
+ import asyncio
+ from collections.abc import AsyncIterable
+ from dataclasses import dataclass, field
+@@ -171,6 +172,7 @@
+     @callback
+     def process_event(self, event: PipelineEvent) -> None:
+         """Log an event and call the listener."""
++        voice_archive.pipeline_event(event)
+         self.event_callback(event)
+         pipeline_data = self.hass.data[KEY_ASSIST_PIPELINE]
+         if self.id not in pipeline_data.pipeline_debug[self.pipeline.id]:
+@@ -200,6 +202,7 @@
+         if self.runner_data is not None:
+             data["runner_data"] = self.runner_data
+         if (response_audio := self._processor.response_audio) is not None:
++            response_audio.archive_turn = voice_archive.current.get()
+             data["tts_output"] = {
+                 "token": response_audio.token,
+                 "url": response_audio.url,
+@@ -244,7 +247,7 @@
+         request = pipeline_input.create_processor_request()
+         validation_error: PipelineError | None = None
+         self._set_request_identity(request)
+-
++        token = voice_archive.begin(self, request)
+         try:
+             if validate:
+                 try:
+@@ -270,7 +273,10 @@
+             self._cleanup_failed_processor()
+             raise
+         finally:
+-            await self.end()
++            try:
++                await self.end()
++            finally:
++                voice_archive.finish(token)
+
+     async def _async_process(
+         self,
+--- a/homeassistant/components/esphome/assist_satellite.py
++++ b/homeassistant/components/esphome/assist_satellite.py
+@@ -1,5 +1,6 @@
+ """Support for assist satellites in ESPHome."""
+
++from homeassistant import voice_archive
+ import asyncio
+ from collections.abc import AsyncIterable
+ from functools import partial
+@@ -794,6 +795,7 @@
+             if not chunk:
+                 continue
+
++            voice_archive.audio("input.pcm", chunk)
+             yield chunk
+
+     def _stop_pipeline(self) -> None:
+--- a/homeassistant/components/tts/__init__.py
++++ b/homeassistant/components/tts/__init__.py
+@@ -1,5 +1,6 @@
+ """Provide functionality for TTS."""
+
++from homeassistant import voice_archive
+ import asyncio
+ from collections.abc import AsyncGenerator, MutableMapping
+ from dataclasses import dataclass, field
+@@ -837,6 +838,11 @@
+
+     async def async_stream_result(self) -> AsyncGenerator[bytes]:
+         """Get the stream of this result."""
++        # The HTTP request consuming a reply runs outside the pipeline task.
++        async for chunk in voice_archive.reply(self, self._archive_stream_result()):
++            yield chunk
++
++    async def _archive_stream_result(self) -> AsyncGenerator[bytes]:
+         if self._override_media_path is not None:
+             # Overridden
+             async for chunk in self._async_stream_override_result():
+--- a/homeassistant/components/wyoming/stt.py
++++ b/homeassistant/components/wyoming/stt.py
+@@ -1,5 +1,6 @@
+ """Support for Wyoming speech-to-text services."""
+
++from homeassistant import voice_archive
+ import asyncio
+ from collections.abc import AsyncIterable, AsyncIterator
+ import logging
+@@ -43,6 +44,7 @@
+                 channels=SAMPLE_CHANNELS,
+                 audio=audio_bytes,
+             )
++            voice_archive.audio("stt.pcm", audio_bytes)
+             await client.write_event(chunk.event())
+
+         await client.write_event(AudioStop().event())
+@@ -64,6 +66,8 @@
+             return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
+
+         if Transcript.is_type(event.type):
++            if metadata := event.data.get("voice_archive"):
++                voice_archive.event("recognition", metadata)
+             transcript = Transcript.from_event(event)
+             return stt.SpeechResult(
+                 transcript.text,
+@@ -165,13 +169,12 @@
+                 await client.write_event(Transcribe(language=metadata.language).event())
+
+                 # Begin audio stream
+-                await client.write_event(
+-                    AudioStart(
+-                        rate=SAMPLE_RATE,
+-                        width=SAMPLE_WIDTH,
+-                        channels=SAMPLE_CHANNELS,
+-                    ).event(),
+-                )
++                start = AudioStart(
++                    rate=SAMPLE_RATE, width=SAMPLE_WIDTH, channels=SAMPLE_CHANNELS
++                ).event()
++                if voice_archive.current.get() and self.service.info.asr[0].name == "qwen3-asr":
++                    start.data["voice_archive"] = True
++                await client.write_event(start)
+
+                 upload_task = asyncio.create_task(_async_upload_audio(client, stream))
+                 receive_task = asyncio.create_task(_async_receive_result(client))
+--- a/homeassistant/components/ollama/entity.py
++++ b/homeassistant/components/ollama/entity.py
+@@ -1,6 +1,7 @@
+ """Base entity for the Ollama integration."""
+
+ from collections.abc import AsyncGenerator, AsyncIterator, Callable
++from homeassistant import voice_archive
+ import json
+ import logging
+ from pathlib import Path
+@@ -263,7 +264,7 @@
+         # To prevent infinite loops, we limit the number of iterations
+         for _iteration in range(MAX_TOOL_ITERATIONS):
+             try:
+-                response_generator = await client.chat(
++                response_generator = await voice_archive.chat(client,
+                     model=model,
+                     # Make a copy of the messages because we mutate the list later
+                     messages=list(message_history.messages),
+--- a/homeassistant/helpers/llm.py
++++ b/homeassistant/helpers/llm.py
+@@ -5,6 +5,7 @@
+ from dataclasses import dataclass, field as dc_field
+ from typing import Any, override
+
++from homeassistant import voice_archive
+ import probatio
+ import slugify as unicode_slug
+
+@@ -270,7 +271,9 @@
+         else:
+             raise HomeAssistantError(f'Tool "{tool_input.tool_name}" not found')
+
++        voice_archive.event("tool-call", tool_input)
+         result = await tool.async_call(self.api.hass, tool_input, self.llm_context)
++        voice_archive.event("tool-result", result)
+         if isinstance(result, ToolResult):
+             return result
+         frame.report_usage(
+--- a/homeassistant/core.py
++++ b/homeassistant/core.py
+@@ -5,6 +5,7 @@
+ """
+
+ from annotationlib import Format
++from homeassistant import voice_archive
+ import asyncio
+ from collections import UserDict, defaultdict, deque
+ from collections.abc import (
+@@ -3017,6 +3018,7 @@
+             context=context,
+         )
+
++        voice_archive.event("service", {"domain": domain, "service": service, "data": service_data})
+         coro = self._execute_service(handler, service_call)
+         if not blocking:
+             self._hass.async_create_task_internal(

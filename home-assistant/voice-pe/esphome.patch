@@ -1,0 +1,35 @@
+--- a/esphome/writer.py
++++ b/esphome/writer.py
+@@ -443,7 +443,7 @@
+         Tuple of (config_hash, build_time, build_time_str, comment)
+     """
+     config_hash = CORE.config_hash
+-    build_time = int(time.time())
++    build_time = int(os.environ["SOURCE_DATE_EPOCH"])
+     build_time_str = time.strftime("%Y-%m-%d %H:%M:%S %z", time.localtime(build_time))
+     comment = CORE.comment or ""
+     return config_hash, build_time, build_time_str, comment
+--- a/esphome/components/improv_base/__init__.py
++++ b/esphome/components/improv_base/__init__.py
+@@ -46,4 +46,5 @@
+         # configured without next_url: calls add_next_url_ and appends nothing.
+         cg.add_define("USE_IMPROV_NEXT_URL")
+
+-    cg.add_library("improv/Improv", "1.2.7")
++    from esphome.components import esp32
++    esp32.add_idf_component(name="improv/Improv", ref="1.2.7")
+--- a/esphome/components/esp32/__init__.py
++++ b/esphome/components/esp32/__init__.py
+@@ -4492,6 +4492,12 @@
+                 dependency["path"] = component[KEY_PATH]
+             dependencies[name] = dependency
+
++    # Use the local component archives pinned by Nix, including transitive
++    # dependencies. Keep ESPHome's version constraints for the resolver.
++    for path in sorted(Path(os.environ["VOICE_COMPONENTS"]).iterdir()):
++        name = path.name.replace("__", "/")
++        dependencies.setdefault(name, {})["override_path"] = str(path)
++
+     manifest: dict[str, Any] = {"dependencies": dependencies}
+     if overridden:
+         manifest["overrides"] = [

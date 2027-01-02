@@ -2,15 +2,16 @@
 
 import argparse
 import asyncio
-import os
+import json
 import logging
+import os
 import re
 import time
 from contextlib import suppress
 from functools import partial
 from pathlib import Path
 
-from ha_vocabulary import RuntimeVocabulary, normalize
+from ha_vocabulary import RuntimeVocabulary, Vocabulary, normalize
 
 from wyoming.asr import Transcript
 from wyoming.audio import AudioChunk, AudioStart, AudioStop
@@ -64,7 +65,7 @@ def select_transcript(candidates, vocabulary):
 
 
 class Recognizer:
-    def __init__(self, vocabulary, beam_size=5):
+    def __init__(self, vocabulary, beam_size=5, revision=None):
         self.vocabulary = vocabulary
         self.beam_size = beam_size
         import torch
@@ -73,15 +74,15 @@ class Recognizer:
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA is unavailable; check the NVIDIA driver")
         LOGGER.info("Loading %s on %s", MODEL, torch.cuda.get_device_name(0))
-        self.processor = AutoProcessor.from_pretrained(MODEL)
+        self.processor = AutoProcessor.from_pretrained(MODEL, revision=revision)
         self.model = AutoModelForMultimodalLM.from_pretrained(
-            MODEL, dtype=torch.bfloat16
+            MODEL, dtype=torch.bfloat16, revision=revision
         ).to("cuda:0").eval()
         self.lock = asyncio.Lock()
         LOGGER.info("Model loaded; beam size %d; vocabulary from Home Assistant",
                     self.beam_size)
 
-    def transcribe(self, pcm):
+    def transcribe(self, pcm, trace=None):
         import numpy as np
         import torch
 
@@ -109,7 +110,42 @@ class Recognizer:
             LOGGER.info("Selected candidate %d: %r (first choice: %r)",
                         rank, text, candidates[0])
         LOGGER.debug("Transcription candidates: %s", candidates)
+        if trace is not None:
+            trace.update(
+                model=MODEL, revision=getattr(self.model.config, "_commit_hash", None),
+                beam_size=self.beam_size, candidates=candidates, selected_rank=rank,
+                text=text, names=vocabulary.names,
+                entities={key: sorted(ids) for key, ids in vocabulary.entities.items()},
+            )
         return text
+
+
+def replay(directory):
+    """Use cached weights and the vocabulary at inference, without contacting HA."""
+    from types import SimpleNamespace
+
+    recognizer = None
+    previous = None
+    with (directory / "events.jsonl").open() as events:
+        for record in map(json.loads, events):
+            if record["kind"] != "recognition":
+                continue
+            data = record["data"]
+            if data["model"] != MODEL:
+                raise ValueError(f"Unexpected model: {data['model']}")
+            key = data["beam_size"], data["revision"]
+            vocabulary = Vocabulary(tuple(data["names"]), {
+                k: frozenset(ids) for k, ids in data["entities"].items()
+            })
+            if key != previous:
+                recognizer = Recognizer(SimpleNamespace(snapshot=vocabulary), *key)
+                previous = key
+            recognizer.vocabulary.snapshot = vocabulary
+            turn = int(record["turn"])
+            text = recognizer.transcribe((directory / f"{turn:02}-stt.pcm").read_bytes())
+            print(json.dumps({"turn": turn, "recorded": data["text"], "replayed": text}))
+    if recognizer is None:
+        raise ValueError("No Qwen transcription in this session")
 
 
 class Handler(AsyncEventHandler):
@@ -135,6 +171,7 @@ class Handler(AsyncEventHandler):
                                              code="invalid-audio").event())
                 return False
             self.audio = bytearray()
+            self.trace = {} if event.data.get("voice_archive") else None
         elif AudioChunk.is_type(event.type):
             if self.audio is None:
                 return False
@@ -157,13 +194,16 @@ class Handler(AsyncEventHandler):
                     # cancellation cannot release the lock during inference.
                     async with self.recognizer.lock:
                         task = asyncio.create_task(asyncio.to_thread(
-                            self.recognizer.transcribe, bytes(pcm)))
+                            self.recognizer.transcribe, bytes(pcm), self.trace))
                         try:
                             text = await asyncio.shield(task)
                         except asyncio.CancelledError:
                             await task
                             raise
-                await self.write_event(Transcript(text=text, language="en").event())
+                result = Transcript(text=text, language="en").event()
+                if self.trace:
+                    result.data["voice_archive"] = self.trace
+                await self.write_event(result)
             except Exception:
                 LOGGER.exception("Transcription failed")
                 await self.write_event(Error(text="Qwen transcription failed; see service logs",
@@ -183,7 +223,12 @@ async def main():
     parser.add_argument("--beam-size", type=int, default=5)
     parser.add_argument("--check-vocabulary", action="store_true",
                         help="Fetch and log Assist names, then exit without loading the model")
+    parser.add_argument("--replay", type=Path)
     args = parser.parse_args()
+    if args.replay:
+        os.environ["HF_HUB_OFFLINE"] = "1"
+        replay(args.replay)
+        return
     if args.beam_size < 1 or args.vocabulary_refresh_seconds <= 0:
         parser.error("Beam size and vocabulary refresh interval must be positive")
     vocabulary = RuntimeVocabulary(

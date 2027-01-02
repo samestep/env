@@ -1,14 +1,17 @@
 """Run with the Qwen Python environment; no model downloads or GPU required."""
 
+import asyncio
 import importlib.util
+import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from aiohttp import web
 
-from ha_vocabulary import RuntimeVocabulary, Vocabulary, build_vocabulary, fetch_vocabulary, normalize
+from ha_vocabulary import RuntimeVocabulary, Vocabulary, build_vocabulary, fetch_vocabulary
 
 spec = importlib.util.spec_from_file_location("qwen_asr", Path(__file__).with_name("qwen-asr.py"))
 qwen = importlib.util.module_from_spec(spec)
@@ -35,6 +38,49 @@ def fixture():
             {"entity_id": "light.disabled", "disabled_by": "user"},
         ],
     )
+
+
+class ArchiveTests(unittest.IsolatedAsyncioTestCase):
+    async def test_metadata_only_for_recorded_runs(self):
+        def transcribe(pcm, trace):
+            self.assertEqual(pcm, b"xx")
+            if trace is not None:
+                trace["names"] = ["Lamp"]
+            return "Hi"
+
+        handler = SimpleNamespace(
+            recognizer=SimpleNamespace(lock=asyncio.Lock(), transcribe=transcribe),
+            write_event=AsyncMock(),
+        )
+        for enabled in (True, False):
+            start = qwen.AudioStart(rate=16000, width=2, channels=1).event()
+            if enabled:
+                start.data["voice_archive"] = True
+            await qwen.Handler.handle_event(handler, start)
+            await qwen.Handler.handle_event(handler, qwen.AudioChunk(
+                rate=16000, width=2, channels=1, audio=b"xx"
+            ).event())
+            await qwen.Handler.handle_event(handler, qwen.AudioStop().event())
+            result = handler.write_event.call_args.args[0]
+            self.assertEqual(qwen.Transcript.from_event(result).text, "Hi")
+            self.assertEqual("voice_archive" in result.data, enabled)
+
+    def test_replay_uses_recorded_vocabulary_and_revision(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(qwen, "Recognizer") as recognizer:
+            path = Path(temp)
+            data = {"model": qwen.MODEL, "revision": "snapshot", "beam_size": 3,
+                    "names": ["Lamp"], "entities": {"lamp": ["light.lamp"]}, "text": "Hi"}
+            (path / "events.jsonl").write_text(json.dumps(
+                {"kind": "recognition", "turn": 1, "data": data}
+            ))
+            (path / "01-stt.pcm").write_bytes(b"xx")
+            recognizer.return_value.transcribe.return_value = "Hi"
+            with patch("builtins.print"):
+                qwen.replay(path)
+            vocabulary, beams, revision = recognizer.call_args.args
+            self.assertEqual(vocabulary.snapshot.prompt, "Vocabulary: Lamp.")
+            self.assertEqual((beams, revision), (3, "snapshot"))
+            recognizer.return_value.transcribe.assert_called_once_with(b"xx")
 
 
 class SelectionTests(unittest.TestCase):

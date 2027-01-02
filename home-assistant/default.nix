@@ -6,6 +6,7 @@
     ./ollama.nix
     ./qwen-asr.nix
     ./package.nix
+    ./recording
     ./zigbee.nix
   ];
 
