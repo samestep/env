@@ -48,6 +48,12 @@
           modules = [
             ./nixos/nixos/configuration.nix
             ./home-assistant
+            ({ config, ... }: {
+              system.checks = [
+                config.system.build.voice-archive-tests
+                voice.check
+              ];
+            })
           ];
         };
       };
